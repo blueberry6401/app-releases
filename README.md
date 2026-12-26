@@ -1,3 +1,3 @@
-# Clipboard releases
+# App releases
 
-Builds of a personal Mac app. This repo holds no source code.
+Builds of personal apps. This repo holds no source code.
