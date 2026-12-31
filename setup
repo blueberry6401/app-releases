@@ -1,0 +1,211 @@
+#!/bin/bash
+# Installs the owner's apps on a Mac: shows a list, and installs what is ticked in it.
+#   curl -fsSL https://raw.githubusercontent.com/blueberry6401/app-releases/main/setup | bash
+# An app that is already there is never touched. It is only checked for a newer build.
+# A new app: add a line to `apps`. It needs the releases <id>-latest (latest.json, install) and <id>-<build>.
+# For tests: SETUP_APPS, SETUP_SOURCE and SETUP_ORCA replace the folder of the apps and the two places with builds.
+set -euo pipefail
+
+# id | name | oldest macOS | chip | what it does
+apps=(
+  "keyrules|KeyRules|15|any|Shortcuts, window snapping, menu bar, system monitor"
+  "clipboard|Clipboard|15|any|Clipboard history, synced with iCloud"
+  "finderx|FinderX|26|arm64|File browser with tabs, search and a terminal"
+  "orca|Orca|13|arm64|Personal build of Orca"
+)
+team=H4JK8K8Y6S
+folder="${SETUP_APPS:-/Applications}"
+source="${SETUP_SOURCE:-https://github.com/blueberry6401/app-releases/releases/download}"
+orca="${SETUP_ORCA:-https://github.com/blueberry6401/orca/releases/latest/download}"
+
+ids=() names=() states=() notes=() ticked=()
+work="" terminal="" at=0 message=""
+
+finish() {
+  if [[ -n "$terminal" ]]; then
+    stty "$terminal" </dev/tty 2>/dev/null || true
+    printf '\033[?7h\033[?25h' # wrap lines again, show the cursor
+  fi
+  if [[ -n "$work" ]]; then rm -rf "$work"; fi
+}
+
+info() { plutil -extract "$2" raw "$1/Contents/Info.plist" 2>/dev/null || true; }
+
+# The app if it is on this Mac, also when only this user has it.
+installed() {
+  local place places=("$folder")
+  if [[ -z "${SETUP_APPS:-}" ]]; then places+=("$HOME/Applications"); fi
+  for place in "${places[@]}"; do
+    if [[ -d "$place/$1.app" ]]; then echo "$place/$1.app"; return; fi
+  done
+}
+
+installed_version() { if [[ "$1" == orca ]]; then info "$2" CFBundleShortVersionString; else info "$2" CFBundleVersion; fi; }
+
+newest_version() {
+  if [[ "$1" == orca ]]; then
+    curl -fsSL --max-time 20 "$orca/latest-mac.yml" | sed -n 's/^version: *//p' | tr -dc '0-9.'
+  else
+    curl -fsSL --max-time 20 "$source/$1-latest/latest.json" | plutil -extract build raw - | tr -dc 0-9
+  fi
+}
+
+# States: new (can be ticked), have, update (there is a newer build), cannot.
+look() {
+  local id name macos chip about path have newest signer
+  IFS='|' read -r id name macos chip about <<<"$1"
+  ids+=("$id") names+=("$name") ticked+=(0)
+  path="$(installed "$name")"
+  if [[ -n "$path" ]]; then
+    have="$(installed_version "$id" "$path")"
+    signer="$(codesign -dv "$path" 2>&1 | sed -n 's/^TeamIdentifier=//p' || true)"
+    if [[ "$signer" != "$team" ]]; then
+      states+=(have) notes+=("installed, but not your own build ($have)")
+    elif ! newest="$(newest_version "$id" 2>/dev/null)" || [[ -z "$newest" ]]; then
+      states+=(have) notes+=("installed ($have), could not check for updates")
+    elif [[ "$(printf '%s\n' "$have" "$newest" | sort -V | tail -1)" != "$have" ]]; then
+      states+=(update) notes+=("installed ($have), update available: $newest")
+    else
+      states+=(have) notes+=("installed ($have), up to date")
+    fi
+  elif [[ "$chip" == arm64 && "$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" != 1 ]]; then
+    states+=(cannot) notes+=("needs a Mac with an Apple chip")
+  elif (($(sw_vers -productVersion | cut -d. -f1) < macos)); then
+    states+=(cannot) notes+=("needs macOS $macos or newer")
+  else
+    states+=(new) notes+=("$about")
+  fi
+}
+
+show() {
+  local i mark pointer
+  for i in "${!ids[@]}"; do
+    pointer=" " mark=" - "
+    case "${states[$i]}" in
+      new) if ((ticked[i])); then mark="[x]"; else mark="[ ]"; fi ;;
+      have) mark=" ✓ " ;;
+      update) mark=" ↑ " ;;
+    esac
+    if [[ -n "$terminal" ]] && ((i == at)); then pointer=">"; fi
+    printf '\033[2K %s %s %-10s %s\n' "$pointer" "$mark" "${names[$i]}" "${notes[$i]}"
+  done
+}
+
+# Moves to the next app that can be ticked, in steps of $1.
+move() {
+  local next=$at
+  while :; do
+    next=$((next + $1))
+    if ((next < 0 || next >= ${#ids[@]})); then return; fi
+    if [[ "${states[$next]}" == new ]]; then at=$next; return; fi
+  done
+}
+
+count() { local i n=0; for i in "${!ids[@]}"; do n=$((n + ticked[i])); done; echo "$n"; }
+
+choose() {
+  local key rest i all
+  terminal="$(stty -g </dev/tty)"
+  # No echo between two reads, and what was typed before the list was there does not count.
+  stty -echo -icanon min 0 time 1 </dev/tty
+  cat </dev/tty >/dev/null
+  stty min 1 </dev/tty
+  printf '\033[?7l\033[?25l'
+  at=-1
+  move 1
+  echo "Tick the apps to install."
+  echo "Up/Down: move   Space: tick   A: all   Enter: install   Q: quit"
+  echo
+  while :; do
+    show
+    printf '\033[2K\n\033[2K%s\n' "$message"
+    message=""
+    IFS= read -rsn1 key </dev/tty || exit 1
+    case "$key" in
+      $'\033')
+        rest=""
+        IFS= read -rsn2 -t 1 rest </dev/tty || true
+        case "$rest" in "[A" | OA) move -1 ;; "[B" | OB) move 1 ;; esac
+        ;;
+      k) move -1 ;;
+      j) move 1 ;;
+      " ") ticked[at]=$((1 - ticked[at])) ;;
+      a | A)
+        all=1
+        for i in "${!ids[@]}"; do if [[ "${states[$i]}" == new ]] && ((!ticked[i])); then all=0; fi; done
+        for i in "${!ids[@]}"; do if [[ "${states[$i]}" == new ]]; then ticked[i]=$((1 - all)); fi; done
+        ;;
+      q | Q) echo "Nothing was installed."; exit 0 ;;
+      "") if (($(count) > 0)); then break; fi; message="Nothing is ticked. Press Space to tick an app." ;;
+    esac
+    printf '\033[%dA' $((${#ids[@]} + 2))
+  done
+  stty "$terminal" </dev/tty
+  printf '\033[?7h\033[?25h'
+  terminal=""
+}
+
+# Orca is published in a repo of its own, without an install script.
+install_orca() {
+  local file unpacked="$work/orca"
+  file="$(curl -fsSL "$orca/latest-mac.yml" | sed -n 's/^path: *//p')"
+  [[ "$file" =~ ^[A-Za-z0-9._-]+\.zip$ ]] || { echo "The release of Orca has no zip." >&2; return 1; }
+  echo "Downloading, about 260 MB…"
+  curl -fL --progress-bar "$orca/$file" -o "$work/orca.zip" || return 1
+  mkdir "$unpacked" && ditto -xk "$work/orca.zip" "$unpacked" || return 1
+  # Only a build of the owner's team that Apple has checked.
+  codesign --verify --strict --deep \
+    -R="anchor apple generic and identifier \"com.stablyai.orca\" and certificate leaf[subject.OU] = \"$team\"" \
+    "$unpacked/Orca.app" || return 1
+  spctl --assess "$unpacked/Orca.app" || return 1
+  rm -rf "$folder/.Orca-new.app"
+  ditto "$unpacked/Orca.app" "$folder/.Orca-new.app" || { rm -rf "$folder/.Orca-new.app"; return 1; }
+  mv "$folder/.Orca-new.app" "$folder/Orca.app" || return 1
+  if [[ -z "${SETUP_APPS:-}" ]]; then open "$folder/Orca.app" || true; fi
+  echo "Done. Orca $(info "$folder/Orca.app" CFBundleShortVersionString) is installed."
+}
+
+install() {
+  # It may have been installed since the list was made.
+  if [[ -n "$(installed "$2")" ]]; then echo "$2 is already there. Not touched."; return; fi
+  if [[ "$1" == orca ]]; then install_orca; return; fi
+  curl -fsSL "$source/$1-latest/install" -o "$work/$1" && bash "$work/$1" </dev/null
+}
+
+main() {
+  local line i failed="" any=""
+  trap finish EXIT
+  trap 'exit 130' INT TERM HUP
+  work="$(mktemp -d)"
+  echo "Looking at what this Mac has…"
+  for line in "${apps[@]}"; do look "$line"; done
+  echo
+
+  for i in "${!ids[@]}"; do if [[ "${states[$i]}" == new ]]; then any=1; fi; done
+  if [[ -z "$any" ]]; then
+    show
+    echo
+    echo "Nothing to install."
+  else
+    { : </dev/tty; } 2>/dev/null || { echo "Run this in a Terminal window, to be able to tick apps." >&2; exit 1; }
+    [[ -w "$folder" ]] || { echo "This user may not write to $folder. Use an administrator's account." >&2; exit 1; }
+    choose
+    for i in "${!ids[@]}"; do
+      if ((!ticked[i])); then continue; fi
+      printf '\n== %s\n' "${names[$i]}"
+      if ! install "${ids[$i]}" "${names[$i]}"; then failed="$failed ${names[$i]}"; fi
+    done
+    echo
+    if [[ -z "$failed" ]]; then echo "All done."; fi
+  fi
+
+  for i in "${!ids[@]}"; do
+    if [[ "${states[$i]}" != update ]]; then continue; fi
+    echo "${names[$i]} has an update. Open it and choose Check for Updates."
+    if [[ "${ids[$i]}" != orca ]]; then echo "  Or run: curl -fsSL $source/${ids[$i]}-latest/install | bash"; fi
+  done
+  if [[ -n "$failed" ]]; then echo "Not installed:$failed. Run this again to try again." >&2; exit 1; fi
+}
+
+# At the end, so that nothing runs when the download of this script was cut off.
+main

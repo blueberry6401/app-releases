@@ -15,11 +15,15 @@ Bản build của các app cá nhân. Repo này không chứa source code.
 
 ## Cài một lượt
 
-Dán vào Terminal để cài KeyRules, Clipboard và FinderX. Orca phải cài riêng.
+Dán vào Terminal, tick các app muốn cài rồi bấm Enter:
 
 ```bash
-for a in keyrules clipboard finderx; do curl -fsSL https://github.com/blueberry6401/app-releases/releases/download/$a-latest/install | bash; done
+curl -fsSL https://raw.githubusercontent.com/blueberry6401/app-releases/main/setup | bash
 ```
+
+Phím: ↑ ↓ để di chuyển, Space để tick, A để chọn hết, Enter để cài, Q để thoát.
+
+App nào máy đã có thì script không đụng tới, chỉ báo có bản mới hay không.
 
 ## Cài từng app
 
@@ -51,4 +55,4 @@ Quyền cần cấp: Accessibility, chỉ khi muốn FinderX mở thay Finder (S
 
 ### Orca
 
-[Tải Orca (.dmg)](https://github.com/blueberry6401/orca/releases/latest/download/orca-macos-arm64.dmg), mở ra rồi kéo Orca vào Applications.
+[Tải Orca (.dmg)](https://github.com/blueberry6401/orca/releases/latest/download/orca-macos-arm64.dmg), mở ra rồi kéo Orca vào Applications. Hoặc dùng lệnh cài một lượt ở trên.
